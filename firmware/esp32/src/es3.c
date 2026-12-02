@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_littlefs.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -14,73 +15,122 @@
 #include "lwip/sockets.h"
 #include "nvs.h"
 
+#include "network.h"
+#include "offline_archive.h"
 #include "vehicle.h"
 
-#define ARCHIVE_CAPACITY 32
-#define ARCHIVE_PERIOD_MS 15000
-#define OFFLINE_CHECK_MS 250
+#define LEGACY_ARCHIVE_CAPACITY 32
+#define ARCHIVE_PERIOD_US 1000000
+#define OFFLINE_CHECK_MS 100
 #define EVENT_PERIOD_MS 650
 #define HEARTBEAT_TIMEOUT_US 3000000
 
 static const char *TAG = "es3";
-static const char *ARCHIVE_KEY = "lecturas_v1";
-
-typedef struct {
-    uint64_t boot;
-    uint64_t uptime_ms;
-    float distance_cm;
-    bool valid;
-} reading_t;
+static const char *PARTITION_LABEL = "spiffs";
 
 typedef struct {
     uint32_t count;
-    reading_t readings[ARCHIVE_CAPACITY];
-} archive_t;
+    reading_t readings[LEGACY_ARCHIVE_CAPACITY];
+} legacy_archive_t;
 
-static nvs_handle_t storage;
-static archive_t archive;
+static offline_archive_t archive = {
+    .path = "/telemetria/lecturas.bin",
+    .temporary_path = "/telemetria/lecturas.tmp",
+};
 static uint64_t boot_id;
 static int64_t last_heartbeat_us;
 static SemaphoreHandle_t archive_lock;
 static SemaphoreHandle_t stream_slot;
 
-static bool persist_archive(void)
+static bool partition_is_empty(const esp_partition_t *partition)
 {
-    esp_err_t result = nvs_set_blob(storage, ARCHIVE_KEY, &archive, sizeof(archive));
-    if (result == ESP_OK) {
-        result = nvs_commit(storage);
+    uint32_t words[128];
+    for (size_t offset = 0; offset < partition->size; offset += sizeof(words)) {
+        size_t length = partition->size - offset;
+        if (length > sizeof(words)) length = sizeof(words);
+        if (esp_partition_read(partition, offset, words, length) != ESP_OK) return false;
+        for (size_t i = 0; i < length / sizeof(words[0]); i++) {
+            if (words[i] != UINT32_MAX) return false;
+        }
     }
-    if (result != ESP_OK) {
-        ESP_LOGE(TAG, "No se pudo guardar el historial: %s", esp_err_to_name(result));
+    return true;
+}
+
+static esp_err_t mount_archive(void)
+{
+    esp_vfs_littlefs_conf_t configuration = {
+        .base_path = "/telemetria",
+        .partition_label = PARTITION_LABEL,
+    };
+    esp_err_t result = esp_vfs_littlefs_register(&configuration);
+    if (result == ESP_FAIL) {
+        const esp_partition_t *partition = esp_partition_find_first(
+            ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, PARTITION_LABEL);
+        if (partition && partition_is_empty(partition)) {
+            configuration.format_if_mount_failed = true;
+            result = esp_vfs_littlefs_register(&configuration);
+        }
     }
-    return result == ESP_OK;
+    if (result != ESP_OK) return result;
+
+    legacy_archive_t legacy = {0};
+    nvs_handle_t storage;
+    bool nvs_opened = nvs_open("auto_iot_es3", NVS_READWRITE, &storage) == ESP_OK;
+    if (nvs_opened) {
+        size_t size = sizeof(legacy);
+        if (nvs_get_blob(storage, "lecturas_v1", &legacy, &size) != ESP_OK ||
+            size != sizeof(legacy) || legacy.count > LEGACY_ARCHIVE_CAPACITY) {
+            legacy.count = 0;
+        }
+    }
+
+    bool ready = offline_archive_init(&archive, legacy.readings, legacy.count);
+    if (nvs_opened) {
+        if (ready && legacy.count > 0 && nvs_erase_key(storage, "lecturas_v1") == ESP_OK) {
+            nvs_commit(storage);
+        }
+        nvs_close(storage);
+    }
+    if (!ready) esp_vfs_littlefs_unregister(PARTITION_LABEL);
+    return ready ? ESP_OK : ESP_FAIL;
 }
 
 static void archive_task(void *unused)
 {
     (void)unused;
     int64_t next_capture_us = 0;
+    bool full_logged = false;
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(OFFLINE_CHECK_MS));
+        bool has_peer = auto_iot_has_wifi_peer();
         xSemaphoreTake(archive_lock, portMAX_DELAY);
         int64_t now = esp_timer_get_time();
-        bool online = now - last_heartbeat_us <= HEARTBEAT_TIMEOUT_US;
+        bool online = has_peer && now - last_heartbeat_us <= HEARTBEAT_TIMEOUT_US;
         if (online) {
             next_capture_us = 0;
-        } else if (now >= next_capture_us && archive.count < ARCHIVE_CAPACITY) {
-            vehicle_snapshot_t snapshot;
-            vehicle_read_snapshot(false, &snapshot);
-            archive.readings[archive.count++] = (reading_t) {
-                .boot = boot_id,
-                .uptime_ms = (uint64_t)now / 1000,
-                .distance_cm = snapshot.distance_cm,
-                .valid = snapshot.distance_valid,
-            };
-            if (!persist_archive()) {
-                --archive.count;
+            full_logged = false;
+        } else if (now >= next_capture_us) {
+            if (archive.count + archive.buffered_count < OFFLINE_ARCHIVE_CAPACITY) {
+                vehicle_snapshot_t snapshot;
+                vehicle_read_snapshot(false, &snapshot);
+                if (!offline_archive_add(&archive, (reading_t) {
+                    .boot = boot_id,
+                    .uptime_ms = (uint64_t)now / 1000,
+                    .distance_cm = snapshot.distance_cm,
+                    .valid = snapshot.distance_valid,
+                })) {
+                    ESP_LOGE(TAG, "No se pudo escribir un bloque del historial");
+                }
+            } else if (!full_logged) {
+                ESP_LOGW(TAG, "Historial lleno; se conservan las lecturas sin confirmar");
+                full_logged = true;
             }
-            next_capture_us = now + ARCHIVE_PERIOD_MS * 1000LL;
+            if (next_capture_us == 0 || now >= next_capture_us + ARCHIVE_PERIOD_US) {
+                next_capture_us = now + ARCHIVE_PERIOD_US;
+            } else {
+                next_capture_us += ARCHIVE_PERIOD_US;
+            }
         }
         xSemaphoreGive(archive_lock);
     }
@@ -129,16 +179,27 @@ static void stream_task(void *argument)
     httpd_resp_set_type(request, "application/x-ndjson");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
 
-    archive_t pending;
     xSemaphoreTake(archive_lock, portMAX_DELAY);
-    pending = archive;
+    bool ready = offline_archive_flush(&archive);
+    size_t count = archive.count;
+    FILE *pending = ready && count > 0 ? fopen(archive.path, "rb") : NULL;
     last_heartbeat_us = esp_timer_get_time();
     xSemaphoreGive(archive_lock);
 
     esp_err_t result = ESP_OK;
-    for (uint32_t i = 0; result == ESP_OK && i < pending.count; ++i) {
-        result = send_reading(request, &pending.readings[i], NULL);
+    if (!ready || (count > 0 && !pending)) {
+        json_reply(request, "503 Service Unavailable", "{\"resultado\":\"ERR\",\"error\":\"FLASH_NO_DISPONIBLE\"}");
+        result = ESP_FAIL;
     }
+    for (size_t i = 0; result == ESP_OK && i < count; ++i) {
+        reading_t reading;
+        result = fread(&reading, sizeof(reading), 1, pending) == 1
+            ? send_reading(request, &reading, NULL) : ESP_FAIL;
+    }
+    if (pending) fclose(pending);
+    xSemaphoreTake(archive_lock, portMAX_DELAY);
+    last_heartbeat_us = esp_timer_get_time();
+    xSemaphoreGive(archive_lock);
 
     while (result == ESP_OK) {
         xSemaphoreTake(archive_lock, portMAX_DELAY);
@@ -196,23 +257,8 @@ static bool valid_reading_id(const char *id)
 
 static bool acknowledge_reading(const char *id)
 {
-    uint64_t boot = strtoull(id, NULL, 16);
-    uint64_t uptime = strtoull(id + 17, NULL, 16);
-    for (uint32_t i = 0; i < archive.count; ++i) {
-        const reading_t *record = &archive.readings[i];
-        if (record->boot == boot && record->uptime_ms == uptime) {
-            archive_t before = archive;
-            uint32_t removed = i + 1;
-            archive.count -= removed;
-            memmove(archive.readings, archive.readings + removed, archive.count * sizeof(reading_t));
-            if (!persist_archive()) {
-                archive = before;
-                return false;
-            }
-            break;
-        }
-    }
-    return true;
+    return offline_archive_acknowledge(&archive, strtoull(id, NULL, 16),
+                                       strtoull(id + 17, NULL, 16));
 }
 
 static esp_err_t heartbeat_handler(httpd_req_t *request)
@@ -260,18 +306,12 @@ static esp_err_t unknown_route(httpd_req_t *request, httpd_err_code_t error)
 
 esp_err_t es3_register(httpd_handle_t server)
 {
-    esp_err_t result = nvs_open("auto_iot_es3", NVS_READWRITE, &storage);
+    esp_err_t result = mount_archive();
     if (result != ESP_OK) {
+        ESP_LOGE(TAG, "LittleFS del historial no disponible: %s", esp_err_to_name(result));
         return result;
     }
 
-    size_t size = sizeof(archive);
-    result = nvs_get_blob(storage, ARCHIVE_KEY, &archive, &size);
-    if (result != ESP_ERR_NVS_NOT_FOUND &&
-        (result != ESP_OK || size != sizeof(archive) || archive.count > ARCHIVE_CAPACITY)) {
-        nvs_close(storage);
-        return ESP_FAIL;
-    }
     boot_id = (uint64_t)esp_random() << 32 | esp_random();
     last_heartbeat_us = esp_timer_get_time();
     archive_lock = xSemaphoreCreateMutex();
@@ -302,6 +342,6 @@ esp_err_t es3_register(httpd_handle_t server)
 fail:
     if (archive_lock) vSemaphoreDelete(archive_lock);
     if (stream_slot) vSemaphoreDelete(stream_slot);
-    nvs_close(storage);
+    esp_vfs_littlefs_unregister(PARTITION_LABEL);
     return result;
 }

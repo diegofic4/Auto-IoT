@@ -84,6 +84,7 @@ class Esp32WifiClient(
         private const val HEARTBEAT_INTERVAL_MS = 1200L
         private const val LOCAL_SAMPLE_INTERVAL_MS = 5000L
         private const val HISTORY_LIMIT = 35
+        private const val RECOVERY_BATCH_SIZE = 32
     }
 
     private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
@@ -191,17 +192,31 @@ class Esp32WifiClient(
                         val source = body.source()
                         var pendingAck: String? = null
                         var lastHeartbeat = 0L
+                        val recovering = ArrayList<VehicleTelemetry>(RECOVERY_BATCH_SIZE)
+
+                        fun saveRecoveredBatch() {
+                            if (recovering.isEmpty()) return
+                            restored += telemetryStore.saveRecovered(connection.label, recovering)
+                            pendingAck = recovering.last().readingId
+                            recovering.clear()
+                        }
+
                         while (currentCoroutineContext().isActive) {
                             val line = source.readUtf8LineStrict(335)
                             val telemetry = parseReading(connection, line).getOrThrow()
-                            val id = telemetry.readingId ?: throw IOException("La lectura no tiene identificador")
+                            if (telemetry.readingId == null) throw IOException("La lectura no tiene identificador")
+                            val now = android.os.SystemClock.elapsedRealtime()
                             if (telemetry.archived) {
-                                if (telemetryStore.save(connection.label, telemetry)) restored++
-                                pendingAck = id
+                                recovering.add(telemetry)
+                                if (recovering.size == RECOVERY_BATCH_SIZE) saveRecoveredBatch()
+                                if (lastHeartbeat == 0L || now - lastHeartbeat >= HEARTBEAT_INTERVAL_MS) {
+                                    sendHeartbeat(connection, client, null)
+                                    lastHeartbeat = now
+                                }
                                 continue
                             }
 
-                            val now = android.os.SystemClock.elapsedRealtime()
+                            saveRecoveredBatch()
                             if (saveLiveIfDue(telemetry, now) || restored > 0) {
                                 onHistoryChanged(readStoredHistory())
                             }
@@ -291,6 +306,8 @@ class Esp32WifiClient(
     }
 
     fun readStoredHistory(): SavedTelemetry = telemetryStore.history(HISTORY_LIMIT)
+
+    fun readOlderRecoveredHistory(before: Long) = telemetryStore.recoveredPage(HISTORY_LIMIT, before)
 
     /**
      * Envía la orden solo en la conexión en que se solicitó. La reconexión

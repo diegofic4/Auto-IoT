@@ -8,7 +8,12 @@ import java.util.UUID
 
 data class SavedTelemetry(
     val recent: List<VehicleTelemetry> = emptyList(),
-    val recovered: List<VehicleTelemetry> = emptyList()
+    val recovered: RecoveredTelemetryPage = RecoveredTelemetryPage()
+)
+
+data class RecoveredTelemetryPage(
+    val readings: List<VehicleTelemetry> = emptyList(),
+    val nextBefore: Long? = null
 )
 
 class TelemetryStore(context: Context) : SQLiteOpenHelper(
@@ -29,7 +34,23 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    fun save(host: String, telemetry: VehicleTelemetry): Boolean {
+    fun save(host: String, telemetry: VehicleTelemetry): Boolean =
+        insert(writableDatabase, host, telemetry)
+
+    fun saveRecovered(host: String, readings: List<VehicleTelemetry>): Int {
+        if (readings.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val added = readings.count { insert(db, host, it) }
+            db.setTransactionSuccessful()
+            added
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insert(db: SQLiteDatabase, host: String, telemetry: VehicleTelemetry): Boolean {
         val readingId = telemetry.readingId ?: UUID.randomUUID().toString()
         val values = ContentValues().apply {
             put("id", "$host/$readingId")
@@ -38,20 +59,33 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(
             put("transport", telemetry.sourceTransport)
             put("json", telemetry.rawJson)
         }
-        return writableDatabase.insertWithOnConflict(
+        return db.insertWithOnConflict(
             "readings", null, values, SQLiteDatabase.CONFLICT_IGNORE
         ) != -1L
     }
 
     fun history(limit: Int): SavedTelemetry = SavedTelemetry(
-        recent = recent(limit, archivedOnly = false),
-        recovered = recent(limit, archivedOnly = true)
+        recent = read(limit, null, null),
+        recovered = recoveredPage(limit)
     )
 
-    private fun recent(limit: Int, archivedOnly: Boolean): List<VehicleTelemetry> {
+    fun recoveredPage(limit: Int, before: Long? = null): RecoveredTelemetryPage {
+        val entries = if (before == null) {
+            read(limit + 1, "archived = 1", null)
+        } else {
+            read(limit + 1, "archived = 1 AND entry < ?", arrayOf(before.toString()))
+        }
+        val readings = entries.take(limit)
+        return RecoveredTelemetryPage(
+            readings,
+            if (entries.size > limit) readings.last().sequenceNumber else null
+        )
+    }
+
+    private fun read(limit: Int, where: String?, arguments: Array<String>?): List<VehicleTelemetry> {
         return readableDatabase.query(
             "readings", arrayOf("entry", "received_at", "transport", "json"),
-            if (archivedOnly) "archived = 1" else null, null, null, null,
+            where, arguments, null, null,
             "entry DESC", limit.toString()
         ).use { cursor ->
             buildList {

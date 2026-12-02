@@ -72,6 +72,7 @@ fun OtVehicleStationApp(
                 onSendCommand = telemetryViewModel::sendVehicleCommand,
                 onDisconnectSecure = telemetryViewModel::disconnectSecurely,
                 onClearLogs = telemetryViewModel::clearLogs,
+                onLoadOlderRecovered = telemetryViewModel::loadOlderRecoveredHistory,
                 onChangePassword = telemetryViewModel::changePassword,
                 onClearPasswordFeedback = telemetryViewModel::clearPasswordChangeFeedback,
                 onLogout = telemetryViewModel::logoutOperator,

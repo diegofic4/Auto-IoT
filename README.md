@@ -86,17 +86,17 @@ Android reintenta después de 1, 2, 4 y hasta 8 s. Al recibir una lectura válid
 
 ## 7. Almacenamiento temporal sin conexión
 
-Android guarda en **SQLite** una muestra de Wi-Fi cada 5 s y todas las lecturas recuperadas. Cada lectura del flujo tiene una clave única de endpoint e ID. La app confirma el último ID de una serie recuperada solo después de insertar todas las filas anteriores. Si el ACK se pierde, el ESP32 reenvía la serie y SQLite ignora los IDs ya guardados. **Historial y Cuenta → Lecturas** consulta las muestras persistidas aunque se corte el enlace o se cierre la app. **Recuperadas** muestra las obtenidas de la flash. Ambas vistas se actualizan automáticamente al volver al Wi-Fi de la ESP32. La placa debe permanecer encendida para seguir tomando muestras durante el corte. Los comandos caducados quedan fuera de la sincronización.
+Android guarda en **SQLite** una muestra de Wi-Fi cada 5 s durante la conexión y **todas las muestras recuperadas** de la placa al reconectar. Cada lectura del flujo tiene una clave única de endpoint e ID. La app guarda las recuperadas en transacciones de hasta 32 filas y mantiene el latido durante la transferencia. Confirma el último ID solo después de guardar todas las anteriores. Si el ACK se pierde, la ESP32 reenvía la serie y SQLite ignora los IDs que ya tiene. En **Historial y Cuenta → Recuperadas**, los botones **Ver más lecturas** y **Lecturas más antiguas** permiten recorrer el historial guardado en el celular. La placa debe permanecer encendida durante el corte para poder tomar nuevas lecturas.
 
 | Dato | ESP32 |
 | --- | --- |
-| Mecanismo | NVS, clave `lecturas_v1` en el espacio `auto_iot_es3`. |
-| Tamaño | 24 bytes por lectura en el objetivo ESP32. El bloque para 32 lecturas ocupa aproximadamente 0,8 KiB, más metadatos de NVS. |
-| Frecuencia | Primera captura al detectar aproximadamente 3 s sin latido desde el último intercambio. Después guarda una captura cada 15 s mientras siga sin enlace. El ciclo de control del sensor sigue a 70 ms. |
-| Capacidad | 32 lecturas, aproximadamente 8 min sin enlace y con la placa encendida. |
-| Cola llena | Conserva las 32 lecturas pendientes hasta confirmarlas. Las nuevas muestras offline se omiten mientras está llena. |
-| Desgaste | Una actualización NVS por muestra offline, ninguna por evento en vivo y una por lote confirmado. NVS administra las escrituras en flash. |
-| Vaciado | En el reencuentro `/eventos` entrega primero la cola. `POST /latido?ack=<id>` retira el prefijo confirmado por la app. |
+| Mecanismo | Archivo en LittleFS sobre la partición de datos `spiffs`. El primer arranque importa la cola antigua de NVS cuando existe. |
+| Tamaño | 24 bytes por lectura. Una cola llena ocupa aproximadamente 84 KiB, más metadatos del sistema de archivos. |
+| Frecuencia | Una muestra cada segundo tras detectar la salida del teléfono o al vencer el latido de la app. El ciclo de control del sensor sigue a 70 ms. |
+| Capacidad | 3.600 lecturas pendientes, aproximadamente una hora sin enlace con la placa encendida. |
+| Cola llena | Conserva las 3.600 lecturas pendientes hasta confirmarlas. |
+| Desgaste | Escribe bloques de cuatro muestras y guarda el bloque parcial al reconectar. Un corte de energía de la placa puede perder hasta cuatro muestras del bloque pendiente de grabar. |
+| Vaciado | `/eventos` entrega primero la cola. `POST /latido?ack=<id>` retira el prefijo confirmado en SQLite. |
 
 ## 8. Consumo de energía
 

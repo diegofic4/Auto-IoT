@@ -60,4 +60,6 @@ Las rutas `GET /telemetria`, `/adelante`, `/atras`, `/parar`, `/izquierda` y `/d
 
 La app ES3 abre `GET /eventos` y recibe telemetría periódica por ese flujo. El latido `POST /latido` mantiene el control habilitado y confirma el historial tras persistirlo en SQLite. Si se conecta una versión anterior, `GET /telemetria` sigue disponible. [Protocolo, capacidad de flash y guion ES3](../../README.md)
 
+Para el historial de una lectura por segundo, abrir el sketch desde esta carpeta con `partitions.csv` presente y actualizar el APK. LittleFS usa la partición de datos `spiffs` de la ESP32 de 4 MiB. En el primer arranque se inicializa si está en blanco y se importan las lecturas pendientes de la versión anterior guardadas en NVS.
+
 [Circuito virtual y pruebas con el emulador Android](sim/README.md)

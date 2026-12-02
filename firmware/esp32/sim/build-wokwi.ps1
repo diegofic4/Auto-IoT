@@ -22,6 +22,7 @@ $entry = [regex]::Replace($entry, '(?m)^([ \t]*#\s*define\s+AUTO_IOT_WIFI_PASSWO
 $options = Get-Content -LiteralPath (Join-Path $firmware 'opciones.h') -Raw
 $options = [regex]::Replace($options, '(?m)^([ \t]*#\s*define\s+AUTO_IOT_USE_(?:SERVOS|OLED))[ \t]+[01]\b', '$1 0')
 [IO.File]::WriteAllText((Join-Path $sketch 'opciones.h'), $options, $encoding)
+Copy-Item -LiteralPath (Join-Path $firmware 'partitions.csv') -Destination $sketch
 
 & $ArduinoCli compile --fqbn esp32:esp32:esp32 --output-dir $output $sketch
 if ($LASTEXITCODE -ne 0) {

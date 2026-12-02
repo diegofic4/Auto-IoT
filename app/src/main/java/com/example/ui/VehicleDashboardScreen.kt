@@ -92,6 +92,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,6 +111,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ConnectionState
 import com.example.model.PairedBluetoothDevice
+import com.example.model.RecoveredTelemetryPage
 import com.example.model.TransportMode
 import com.example.model.VehicleCommand
 import com.example.model.VehicleTelemetry
@@ -153,6 +155,7 @@ fun VehicleDashboardScreen(
     onSendCommand: (VehicleCommand) -> Unit,
     onDisconnectSecure: () -> Unit,
     onClearLogs: () -> Unit,
+    onLoadOlderRecovered: suspend (Long) -> RecoveredTelemetryPage,
     onChangePassword: (String, String, String) -> Unit,
     onClearPasswordFeedback: () -> Unit,
     onLogout: () -> Unit,
@@ -413,6 +416,7 @@ fun VehicleDashboardScreen(
                                 uiState.telemetryHistory
                             },
                             archivedHistory = uiState.savedWifiHistory.recovered,
+                            onLoadOlderRecovered = onLoadOlderRecovered,
                             connectionState = uiState.connectionState,
                             systemLogs = uiState.systemEventLog,
                             onClearLogs = onClearLogs
@@ -2280,15 +2284,23 @@ private fun UserProfileAndSecurityDialog(
 @Composable
 private fun ProtocolAuditConsoleCard(
     telemetryHistory: List<VehicleTelemetry>,
-    archivedHistory: List<VehicleTelemetry>,
+    archivedHistory: RecoveredTelemetryPage,
+    onLoadOlderRecovered: suspend (Long) -> RecoveredTelemetryPage,
     connectionState: ConnectionState,
     systemLogs: List<String>,
     onClearLogs: () -> Unit
 ) {
     val palette = LocalAppPalette.current
     var selectedTab by rememberSaveable { mutableStateOf(0) }
-    var visibleCount by rememberSaveable(selectedTab) { mutableStateOf(8) }
-    val displayReadings = if (selectedTab == 1) archivedHistory else telemetryHistory
+    var olderBefore by rememberSaveable { mutableStateOf<Long?>(null) }
+    var visibleCount by rememberSaveable(selectedTab, olderBefore) { mutableStateOf(8) }
+    val olderPage by produceState<RecoveredTelemetryPage?>(null, olderBefore) {
+        value = null
+        val before = olderBefore
+        if (before != null) value = onLoadOlderRecovered(before)
+    }
+    val recoveredPage = if (olderBefore == null) archivedHistory else olderPage
+    val displayReadings = if (selectedTab == 1) recoveredPage?.readings.orEmpty() else telemetryHistory
 
     Card(
         modifier = Modifier
@@ -2385,10 +2397,18 @@ private fun ProtocolAuditConsoleCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (selectedTab != 2) {
+                if (selectedTab == 1 && olderBefore != null) {
+                    TextButton(onClick = { olderBefore = null }) {
+                        Text("Volver a las más recientes")
+                    }
+                }
                 if (displayReadings.isEmpty()) {
                     Text(
-                        text = if (selectedTab == 1) "Aún no hay lecturas recuperadas del ESP32."
-                        else "Aún no se han recibido tramas.",
+                        text = when {
+                            selectedTab == 1 && recoveredPage == null -> "Cargando lecturas…"
+                            selectedTab == 1 -> "Aún no hay lecturas recuperadas del ESP32."
+                            else -> "Aún no se han recibido tramas."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
@@ -2453,6 +2473,12 @@ private fun ProtocolAuditConsoleCard(
                         if (displayReadings.size > visibleCount) {
                             TextButton(onClick = { visibleCount += 8 }) {
                                 Text("Ver más lecturas")
+                            }
+                        } else if (selectedTab == 1) {
+                            recoveredPage?.nextBefore?.let { before ->
+                                TextButton(onClick = { olderBefore = before }) {
+                                    Text("Lecturas más antiguas")
+                                }
                             }
                         }
                     }

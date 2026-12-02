@@ -183,9 +183,12 @@ def serve(bench, port, starting_distance):
                 bench.sample(target_distance, int((now - previous) * 1_000_000))
                 if station_connected:
                     next_archive = 0
-                elif now >= next_archive and len(archive) < 32:
+                elif now >= next_archive and len(archive) < 3600:
                     archive.append(reading(True))
-                    next_archive = now + 15
+                    if next_archive == 0 or now >= next_archive + 1:
+                        next_archive = now + 1
+                    else:
+                        next_archive += 1
             previous = now
 
     class Handler(BaseHTTPRequestHandler):

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Estado inmutable de la UI de Teleoperación y Monitoreo del Vehículo ESP32.
@@ -445,6 +446,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 totalEmergencyBrakesTriggered = 0
             )
         }
+    }
+
+    suspend fun loadOlderRecoveredHistory(before: Long) = withContext(Dispatchers.IO) {
+        esp32WifiClient.readOlderRecoveredHistory(before)
     }
 
     // =========================================================================

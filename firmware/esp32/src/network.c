@@ -27,6 +27,14 @@ static SemaphoreHandle_t session_mutex;
 static size_t connected_stations;
 static bool telemetry_logged;
 
+bool auto_iot_has_wifi_peer(void)
+{
+    xSemaphoreTake(session_mutex, portMAX_DELAY);
+    bool connected = connected_stations > 0;
+    xSemaphoreGive(session_mutex);
+    return connected;
+}
+
 typedef struct {
     const char *path;
     vehicle_command_t command;
