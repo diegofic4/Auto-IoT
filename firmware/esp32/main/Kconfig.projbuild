@@ -9,7 +9,10 @@ menu "Auto-IoT"
 
     choice AUTO_IOT_DRIVE
         prompt "Actuadores de traccion"
-        default AUTO_IOT_DRIVE_L298N
+        default AUTO_IOT_DRIVE_L298N_DUAL
+
+        config AUTO_IOT_DRIVE_L298N_DUAL
+            bool "Dos motores DC y L298N 2WD (Canal A: IO25/26/27 + Canal B: IO32/33/13)"
 
         config AUTO_IOT_DRIVE_L298N
             bool "Un motor DC y L298N (IO25, IO26, IO27)"

@@ -29,7 +29,7 @@ void setup()
     } else {
         Serial.printf("Error al iniciar Wi-Fi: %s\n", esp_err_to_name(network_result));
     }
-    Serial.println("UART: W avance, S retroceso, A/D giro con dos servos, X parar, F luz.");
+    Serial.println("UART: W avance, S retroceso, A izquierda, D derecha, X parar, F luz (L298N 2 motores activo).");
 }
 
 void loop()
@@ -37,6 +37,6 @@ void loop()
     if (Serial.available() > 0) {
         auto_iot_handle_serial(Serial.read());
     } else {
-        delay(10);
+        delay(1);
     }
 }

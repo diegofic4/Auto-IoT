@@ -97,6 +97,47 @@ static void drive(vehicle_command_t command)
     ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, duty[command][1]));
     ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1));
 }
+#elif AUTO_IOT_USE_DUAL_DC
+#define PIN_MOTOR_IN1 GPIO_NUM_25
+#define PIN_MOTOR_IN2 GPIO_NUM_26
+#define PIN_MOTOR_ENA GPIO_NUM_27
+#define PIN_MOTOR_IN3 GPIO_NUM_32
+#define PIN_MOTOR_IN4 GPIO_NUM_33
+#define PIN_MOTOR_ENB GPIO_NUM_13
+
+static void configure_drive(void)
+{
+    configure_output(PIN_MOTOR_ENA);
+    configure_output(PIN_MOTOR_IN1);
+    configure_output(PIN_MOTOR_IN2);
+    configure_output(PIN_MOTOR_ENB);
+    configure_output(PIN_MOTOR_IN3);
+    configure_output(PIN_MOTOR_IN4);
+}
+
+static void drive(vehicle_command_t command)
+{
+    // Deshabilitar ambos canales del puente H antes de cambiar el sentido.
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_ENA, 0));
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_ENB, 0));
+
+    const bool left_fwd  = (command == VEHICLE_FORWARD || command == VEHICLE_RIGHT);
+    const bool left_rev  = (command == VEHICLE_REVERSE || command == VEHICLE_LEFT);
+    const bool right_fwd = (command == VEHICLE_FORWARD || command == VEHICLE_LEFT);
+    const bool right_rev = (command == VEHICLE_REVERSE || command == VEHICLE_RIGHT);
+
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_IN1, left_fwd));
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_IN2, left_rev));
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_IN3, right_fwd));
+    ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_IN4, right_rev));
+
+    if (left_fwd || left_rev) {
+        ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_ENA, 1));
+    }
+    if (right_fwd || right_rev) {
+        ESP_ERROR_CHECK(gpio_set_level(PIN_MOTOR_ENB, 1));
+    }
+}
 #else
 #define PIN_MOTOR_IN1 GPIO_NUM_25
 #define PIN_MOTOR_IN2 GPIO_NUM_26
@@ -244,6 +285,8 @@ esp_err_t vehicle_start(void)
     }
 #if AUTO_IOT_USE_SERVOS
     ESP_LOGI(TAG, "Traccion: dos servos en IO12 e IO14");
+#elif AUTO_IOT_USE_DUAL_DC
+    ESP_LOGI(TAG, "Traccion diferencial L298N: Canal A (IO25,IO26,IO27) + Canal B (IO32,IO33,IO13)");
 #else
     ESP_LOGI(TAG, "Traccion: L298N en IO25, IO26 e IO27");
 #endif
@@ -266,7 +309,7 @@ vehicle_command_result_t vehicle_apply_command(vehicle_command_t command, bool r
         ESP_ERROR_CHECK(gpio_set_level(PIN_FLASH, flash_on));
     } else if (command == VEHICLE_STOP) {
         stop("MANUAL");
-#if !AUTO_IOT_USE_SERVOS
+#if !AUTO_IOT_USE_SERVOS && !AUTO_IOT_USE_DUAL_DC
     } else if (command == VEHICLE_LEFT || command == VEHICLE_RIGHT) {
         result = VEHICLE_COMMAND_UNSUPPORTED;
 #endif

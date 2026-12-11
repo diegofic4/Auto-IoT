@@ -1,6 +1,6 @@
 # Firmware Wi-Fi para Auto-IoT
 
-Este firmware para la Keyestudio ESP32 Plus se puede cargar con **Arduino IDE** y el paquete **esp32 de Espressif Systems 3.3.x**, o con ESP-IDF 5.5. El ESP32 crea la red `Auto_IoT_Control` y expone las rutas HTTP que usa la versión actual de la aplicación Android. El perfil predeterminado controla un motor DC con un L298N.
+Este firmware para la Keyestudio ESP32 Plus se puede cargar con **Arduino IDE** y el paquete **esp32 de Espressif Systems 3.3.x**, o con ESP-IDF 5.5. El ESP32 crea la red `Auto_IoT_Control` y expone las rutas HTTP que usa la versión actual de la aplicación Android. El perfil predeterminado actual controla **dos motores DC independientes (maqueta física 2WD con giro diferencial)** mediante los canales A y B de un puente H L298N (`AUTO_IOT_USE_DUAL_DC 1`), conservando la opción de un solo motor DC (`AUTO_IOT_USE_DUAL_DC 0`) o dos servos (`AUTO_IOT_USE_SERVOS 1`).
 
 ## Cargar con Arduino IDE
 
@@ -14,19 +14,26 @@ Este firmware para la Keyestudio ESP32 Plus se puede cargar con **Arduino IDE** 
 3. Selecciona **Herramientas → Placa → ESP32 Dev Module** y el puerto `COM` que aparece al enchufar la placa con un cable USB de datos. Si falta el paquete de placas, instálalo desde el gestor de placas de Arduino IDE. [Instalar el paquete ESP32](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html)
 4. En **Herramientas → Upload Speed**, selecciona **115200** para la primera carga. Pulsa **Verificar** y luego **Subir**. Abre el **Monitor serie a 115200**. Ahí aparecerá `Wi-Fi: Auto_IoT_Control` y la dirección de telemetría. Si abriste el monitor después del arranque, reinicia la placa con el botón `EN` o `RST`.
 
-El perfil Arduino se configura en `opciones.h`. Para L298N, conserva `AUTO_IOT_USE_SERVOS` en `0`. Cambia esa opción a `1` para el montaje de dos servos, y `AUTO_IOT_USE_OLED` a `1` si conectaste la OLED.
+El perfil Arduino se configura en `opciones.h`:
+- `AUTO_IOT_USE_SERVOS 0` y `AUTO_IOT_USE_DUAL_DC 1` (predeterminado): **dos motores DC con L298N** (maqueta física 2WD con avance, retroceso, parada y giro diferencial `IZQUIERDA`/`DERECHA`).
+- `AUTO_IOT_USE_SERVOS 0` y `AUTO_IOT_USE_DUAL_DC 0`: **un solo motor DC** en el canal A del L298N (banco base ES3).
+- `AUTO_IOT_USE_SERVOS 1`: montaje con dos servos de tracción continua (`IO12` e `IO14`).
+- `AUTO_IOT_USE_OLED 1`: habilita pantalla OLED SSD1306 por I2C si está conectada.
 
 ## Conexiones
 
 | Componente | Conexión al ESP32 |
 | --- | --- |
-| HC-SR04 | `TRIG` a `IO5` y `ECHO` a `IO18` por divisor de 1 kΩ y 2 kΩ. El sensor recibe 5 V y comparte GND. |
-| L298N | `IN1` a `IO25`, `IN2` a `IO26` y `ENA` a `IO27`. El motor va a `OUT1` y `OUT2`. |
-| Dos servos de tracción | Selecciona este perfil solo si el montaje usa esos actuadores. Las señales van a `IO12` e `IO14`. Calibra el pulso neutro antes de probarlos con las ruedas en el suelo. |
-| OLED SSD1306 opcional | Habilítala en el menú Auto-IoT. `SDA` a `IO21` y `SCL` a `IO22`. |
-| Luz opcional | LED con resistencia en `IO4`. Se alterna con `F` por serial. |
+| HC-SR04 | `TRIG` a `IO5` y `ECHO` a `IO18` por divisor de 1 kΩ y 2 kΩ (~3,33 V). El sensor recibe 5 V y comparte GND. |
+| L298N Canal A (rueda izquierda) | `IN1` a `IO25`, `IN2` a `IO26` y `ENA` a `IO27`. Motor izquierdo en `OUT1` y `OUT2`. |
+| L298N Canal B (rueda derecha, perfil 2WD) | `IN3` a `IO32`, `IN4` a `IO33` y `ENB` a `IO13`. Motor derecho en `OUT3` y `OUT4`. |
+| Alimentación de potencia L298N (`VS / +12V`) | **Batería alcalina de 9 V (IEC 6LR61, 550 mAh nominales)** para mover ambas ruedas del chasis 2WD (reemplaza las 4×AA de 6 V del banco de 1 motor). Masa común entre negativo de batería, L298N `GND`, ESP32 `GND` y sensor. |
+| Lógica 5 V del L298N | Retirar el jumper `5V-EN` y alimentar `+5V` del L298N desde `5V` USB de la ESP32. |
+| Dos servos de tracción | Selecciona este perfil solo si el montaje usa esos actuadores (`AUTO_IOT_USE_SERVOS 1`). Las señales van a `IO12` e `IO14`. |
+| OLED SSD1306 opcional | Habilítala en `opciones.h` o `menuconfig`. `SDA` a `IO21` y `SCL` a `IO22`. |
+| Luz opcional | LED con resistencia en `IO4`. Se alterna con `F` por serial o `/flash` y `/luz`. |
 
-Con el montaje L298N, **retira el jumper `ENA` antes de conectar `IO27`** y pon la resistencia de 10 kΩ entre `ENA` y `GND`. Usa masa común y alimenta el motor con el portapilas de cuatro AA. Con la ESP32 por USB, quita `5V-EN` antes de llevar 5 V al borne de lógica. [Esquema del montaje](../../docs/esquema-esp32-es3.png)
+Con el montaje L298N y control de habilitación por GPIO, **retira el jumper `ENA` antes de conectar `IO27`** (y `ENB` antes de conectar `IO13`) y coloca la resistencia *pull-down* de 10 kΩ entre `ENA` y `GND` para asegurar arranque detenido. Si en una prueba de banco mantienes puestos los jumpers de `ENA`/`ENB`, no conectes `IO27`/`IO13` en paralelo. Usa siempre masa común y retira `5V-EN` antes de alimentar el borne `+5V` de lógica desde la ESP32 por USB. [Esquema base ES3](../../docs/esquema-esp32-es3.png) · [Evidencias de la maqueta física 2WD](../../README.md#21-evolución-y-puesta-en-marcha-de-la-maqueta-física-2wd)
 
 ## Cargar con ESP-IDF
 
@@ -42,7 +49,7 @@ Con el montaje L298N, **retira el jumper `ENA` antes de conectar `IO27`** y pon 
 1. Conecta Android a `Auto_IoT_Control` con la clave configurada (soporta hasta 4 estaciones para evitar bloqueos por MAC aleatoria en Android). Mantén la conexión si Android indica que la red no tiene Internet y desactiva **DNS Privado** en Ajustes si el navegador bloquea direcciones locales.
 2. Abre `http://192.168.4.1/telemetria` (o `http://192.168.4.1/`, asegurándote de usar `http://` sin `s`) en el navegador del teléfono. Comprueba que devuelve JSON y que la distancia cambia al recargar con un objeto frente al sensor.
 3. Abre Auto-IoT, que aparece como **OT Shield Monitor**, y selecciona **Conectar Dispositivos → Wi-Fi Local (ESP32) → Vehículo ESP32 (192.168.4.1:80) → Conectar Ahora**.
-4. Prueba **Adelante**, **Atrás** y **Parar** con la rueda levantada. Con un solo motor, los giros responden con error sin accionar el motor.
+4. Prueba **Adelante**, **Atrás**, **Izquierda**, **Derecha** y **Parar** con las ruedas levantadas. En el perfil de dos motores (`AUTO_IOT_USE_DUAL_DC 1`), los giros invierten el sentido entre rueda izquierda y derecha; en el perfil de un solo motor (`0`), los giros devuelven `422 ERR COMANDO_NO_DISPONIBLE` sin accionar el motor.
 
 Para diagnosticar la conexión, busca estos mensajes en orden en el Monitor serie.
 
